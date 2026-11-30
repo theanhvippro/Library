@@ -11317,51 +11317,73 @@ function Library:SetBackgroundImage(Image: string | number)
     Library:UpdateColorsUsingRegistry()
 end
 
-local function GetNotifySide(): (boolean, boolean)
-    local Side = tostring(Library.NotifySide):lower()
-    return Side:find("left") ~= nil, Side:find("bottom") ~= nil
+local function NormalizeNotifySide(Side: string?): string
+    local Raw = tostring(Side or Library.NotifySide or "TopRight"):lower()
+    local Vertical = Raw:find("bottom") ~= nil and "Bottom" or "Top"
+    local Horizontal = Raw:find("left") ~= nil and "Left" or "Right"
+    return Vertical .. Horizontal
 end
 
-function Library:UpdateNotificationPositions(Snap: boolean?)
-    local IsLeft, IsBottom = GetNotifySide()
-    local XScale, YScale, YSign = IsLeft and 0 or 1, IsBottom and 1 or 0, IsBottom and -1 or 1
+local function UpdateSidePositions(SideKey: string, Snap: boolean?)
+    local Config = NotifyConfigs[SideKey]
+    local Order = NotifyOrders[SideKey]
+    if not Config or not Order then
+        return
+    end
+
     local RunningY = 0
 
-    for _, FakeBackground in NotifyOrder do
+    for _, FakeBackground in ipairs(Order) do
         local Data = Library.Notifications[FakeBackground]
-        if not (Data and FakeBackground.Parent) then continue end
-
-        local Target = UDim2.new(XScale, 0, YScale, RunningY * YSign)
-        if Snap or not Data.PositionInitialized then
-            FakeBackground.Position = Target
-            Data.PositionInitialized = true
-
-        elseif FakeBackground.Position ~= Target then
-            TweenService:Create(FakeBackground, Library.NotifyTweenInfo, {
-                Position = Target,
-            }):Play()
+        if not (Data and FakeBackground.Parent) then
+            continue
         end
 
-        RunningY = RunningY + FakeBackground.AbsoluteSize.Y / Library.DPIScale + 8
+        local Target = UDim2.new(Config.XScale, 0, Config.YScale, RunningY * Config.YSign)
+        local Height = Data.Height
+        if not Height or Height <= 0 then
+            Height = FakeBackground.AbsoluteSize.Y / math.max(Library.DPIScale, 0.01)
+        end
+
+        if Snap or not Data.PositionInitialized then
+            if Data.MoveTween then
+                StopTween(Data.MoveTween, true)
+                Data.MoveTween = nil
+            end
+            Data.TargetPosition = Target
+            FakeBackground.Position = Target
+            Data.PositionInitialized = true
+        elseif Data.TargetPosition ~= Target then
+            if Data.MoveTween then
+                StopTween(Data.MoveTween, true)
+                Data.MoveTween = nil
+            end
+            Data.TargetPosition = Target
+            local MoveTween = TweenService:Create(FakeBackground, Library.NotifyTweenInfo, {
+                Position = Target,
+            })
+            Data.MoveTween = MoveTween
+            MoveTween:Play()
+        end
+
+        RunningY = RunningY + Height + 8
+    end
+end
+
+function Library:UpdateNotificationPositions(SnapOrSide: any, Snap: boolean?)
+    if typeof(SnapOrSide) == "string" then
+        UpdateSidePositions(NormalizeNotifySide(SnapOrSide), Snap)
+        return
+    end
+
+    local ShouldSnap = SnapOrSide == true
+    for SideKey in pairs(NotifyOrders) do
+        UpdateSidePositions(SideKey, ShouldSnap)
     end
 end
 
 function Library:SetNotifySide(Side: "Left" | "Right" | "TopLeft" | "TopRight" | "BottomLeft" | "BottomRight" | string)
-    Library.NotifySide = Side
-
-    local IsLeft, IsBottom = GetNotifySide()
-    local Anchor = Vector2.new(IsLeft and 0 or 1, IsBottom and 1 or 0)
-    NotificationArea.AnchorPoint = Anchor
-    NotificationArea.Position = UDim2.new(Anchor.X, IsLeft and 6 or -6, Anchor.Y, IsBottom and -6 or 6)
-
-    for FakeBackground in Library.Notifications do
-        if not (FakeBackground and FakeBackground.Parent) then continue end
-        FakeBackground.AnchorPoint = Anchor
-    end
-
-    if Library.UpdateNotificationPositions then
-        Library:UpdateNotificationPositions(true)
-    end
+    Library.NotifySide = NormalizeNotifySide(Side)
 end
 
 function Library:Notify(...)
@@ -11369,10 +11391,10 @@ function Library:Notify(...)
     local Info = select(1, ...)
 
     if typeof(Info) == "table" then
-        Data.Title = tostring(Info.Title)
+        Data.Title = Info.Title ~= nil and tostring(Info.Title) or nil
         Data.TitleColor = Info.TitleColor
 
-        Data.Description = tostring(Info.Description)
+        Data.Description = Info.Description ~= nil and tostring(Info.Description) or nil
         Data.DescriptionColor = Info.DescriptionColor
 
         Data.Time = Info.Time or 5
@@ -11388,13 +11410,19 @@ function Library:Notify(...)
         Data.IconColor = Info.IconColor
 
         Data.Volume = tonumber(Info.Volume) or 3
+        Data.Side = NormalizeNotifySide(Info.Side or Library.NotifySide)
     else
         Data.Description = tostring(Info)
         Data.Time = select(2, ...) or 5
         Data.SoundId = select(3, ...)
         Data.Volume = select(4, ...) or 3
+        Data.Side = NormalizeNotifySide(Library.NotifySide)
     end
     Data.Destroyed = false
+
+    local SideConfig = NotifyConfigs[Data.Side] or NotifyConfigs.TopRight
+    local Area = NotificationAreas[Data.Side] or NotificationAreas.TopRight
+    local Order = NotifyOrders[Data.Side] or NotifyOrders.TopRight
 
     local DeletedInstance = false
     local DeleteConnection = nil
@@ -11407,20 +11435,19 @@ function Library:Notify(...)
         end)
     end
 
-    local IsLeft, IsBottom = GetNotifySide()
     local FakeBackground = New("Frame", {
-        AnchorPoint = Vector2.new(IsLeft and 0 or 1, IsBottom and 1 or 0),
-        AutomaticSize = Enum.AutomaticSize.Y,
+        AnchorPoint = SideConfig.ItemAnchor,
+        AutomaticSize = Enum.AutomaticSize.None,
         BackgroundTransparency = 1,
         Size = UDim2.fromOffset(0, 0),
         Visible = false,
-        Parent = NotificationArea,
+        Parent = Area,
     })
 
     local Holder = New("Frame", {
         AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundColor3 = "MainColor",
-        Position = IsLeft and UDim2.new(-1, -8, 0, 0) or UDim2.new(1, 8, 0, 0),
+        Position = SideConfig.HiddenOffset,
         Size = UDim2.new(1, 0, 0, 0),
         ZIndex = 5,
         Parent = FakeBackground,
@@ -11542,8 +11569,6 @@ function Library:Notify(...)
     local TitleX = 0
     local DescX = 0
 
-    local TimerFill
-
     if Data.Title then
         Title = New("TextLabel", {
             AutomaticSize = Enum.AutomaticSize.None,
@@ -11575,49 +11600,72 @@ function Library:Notify(...)
         })
     end
 
-    function Data:Resize()
+    local TimerHolder = New("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 7),
+        Visible = (Data.Persist ~= true and typeof(Data.Time) ~= "Instance") or typeof(Data.Steps) == "number",
+        Parent = ContentHolder,
+    })
+    local TimerBar = New("Frame", {
+        BackgroundColor3 = "BackgroundColor",
+        BorderColor3 = "OutlineColor",
+        BorderSizePixel = 1,
+        Position = UDim2.fromOffset(0, 3),
+        Size = UDim2.new(1, 0, 0, 2),
+        Parent = TimerHolder,
+    })
+    local TimerFill = New("Frame", {
+        BackgroundColor3 = "AccentColor",
+        Size = UDim2.fromScale(1, 1),
+        Parent = TimerBar,
+    })
+
+    if typeof(Data.Time) == "Instance" then
+        TimerFill.Size = UDim2.fromScale(0, 1)
+    end
+
+    function Data:Resize(SkipPositionUpdate)
+        local AreaWidth = Area.AbsoluteSize.X > 0 and (Area.AbsoluteSize.X / math.max(Library.DPIScale, 0.01)) or 300
         local ExtraWidth = BigIconLabel and 32 or 0
         local IconWidth = IconLabel and 21 or 0
         local CloseWidth = Data.Closable and 20 or 0
         local MaxTextWidth = math.max(
             40,
-            (NotificationArea.AbsoluteSize.X / Library.DPIScale) - 24 - ExtraWidth - CloseWidth
+            AreaWidth - 24 - ExtraWidth - CloseWidth
         )
+
+        local TitleH = 0
+        local DescH = 0
 
         if Title then
             local X, Y = Library:GetTextBounds(Title.Text, Title.FontFace, Title.TextSize, MaxTextWidth - IconWidth)
             Title.Size = UDim2.fromOffset(X, Y)
             TitleX = X + IconWidth
-            TitleContainer.Size = UDim2.fromOffset(TitleX, math.max(Y, IconLabel and 16 or 0))
+            TitleH = math.max(Y, IconLabel and 16 or 0)
+            TitleContainer.Size = UDim2.fromOffset(TitleX, TitleH)
         end
 
         if Desc then
             local X, Y = Library:GetTextBounds(Desc.Text, Desc.FontFace, Desc.TextSize, MaxTextWidth)
             Desc.Size = UDim2.fromOffset(X, Y)
             DescX = X
+            DescH = Y
         end
 
-        FakeBackground.Size = UDim2.fromOffset(math.max(TitleX, DescX) + 24 + ExtraWidth + CloseWidth, 0)
+        local TextH = TitleH + DescH
+        if Title and Desc then
+            TextH = TextH + 4
+        end
 
-        if Library.Notifications[FakeBackground] then
-            task.defer(function()
-                if Data.Destroyed or not FakeBackground.Parent then
-                    return
-                end
+        local ContentH = BigIconLabel and math.max(TextH, 24) or TextH
+        local TimerH = TimerHolder.Visible and 11 or 0
 
-                if FakeBackground.AbsoluteSize.Y <= 0 then
-                    task.defer(function()
-                        if Data.Destroyed or not FakeBackground.Parent then
-                            return
-                        end
+        Data.Width = math.max(TitleX, DescX) + 24 + ExtraWidth + CloseWidth
+        Data.Height = 16 + ContentH + TimerH
+        FakeBackground.Size = UDim2.fromOffset(Data.Width, Data.Height)
 
-                        Library:UpdateNotificationPositions(true)
-                    end)
-                    return
-                end
-
-                Library:UpdateNotificationPositions(true)
-            end)
+        if not SkipPositionUpdate and Library.Notifications[FakeBackground] then
+            UpdateSidePositions(Data.Side)
         end
     end
 
@@ -11652,6 +11700,26 @@ function Library:Notify(...)
         Reason = Reason or "script"
         Data.Destroyed = true
 
+        if Data.SizeConn then
+            Data.SizeConn:Disconnect()
+            Data.SizeConn = nil
+        end
+
+        if Data.MoveTween then
+            StopTween(Data.MoveTween, true)
+            Data.MoveTween = nil
+        end
+
+        if Data.SlideTween then
+            StopTween(Data.SlideTween, true)
+            Data.SlideTween = nil
+        end
+
+        if Data.TimerTween then
+            StopTween(Data.TimerTween, true)
+            Data.TimerTween = nil
+        end
+
         if Data.Callback then
             pcall(Data.Callback, Reason)
         end
@@ -11662,52 +11730,36 @@ function Library:Notify(...)
 
         if DeleteConnection then
             DeleteConnection:Disconnect()
+            DeleteConnection = nil
         end
 
         if FakeBackground then
-            local Idx = table.find(NotifyOrder, FakeBackground)
+            local Idx = table.find(Order, FakeBackground)
             if Idx then
-                table.remove(NotifyOrder, Idx)
+                table.remove(Order, Idx)
             end
         end
 
-        Library:UpdateNotificationPositions()
+        UpdateSidePositions(Data.Side)
 
-        TweenService
-            :Create(Holder, Library.NotifyTweenInfo, {
-                Position = GetNotifySide() and UDim2.new(-1, -8, 0, -2) or UDim2.new(1, 8, 0, -2),
-            })
-            :Play()
+        local OutTween = TweenService:Create(Holder, Library.NotifyTweenInfo, {
+            Position = SideConfig.HiddenOffset,
+        })
+        Data.SlideTween = OutTween
+        OutTween:Play()
 
         task.delay(Library.NotifyTweenInfo.Time, function()
+            if Data.SlideTween then
+                StopTween(Data.SlideTween, true)
+                Data.SlideTween = nil
+            end
             Library.Notifications[FakeBackground] = nil
-            FakeBackground:Destroy()
+            if FakeBackground and FakeBackground.Parent then
+                FakeBackground:Destroy()
+            end
         end)
     end
 
-    local TimerHolder = New("Frame", {
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, 7),
-        Visible = (Data.Persist ~= true and typeof(Data.Time) ~= "Instance") or typeof(Data.Steps) == "number",
-        Parent = ContentHolder,
-    })
-    local TimerBar = New("Frame", {
-        BackgroundColor3 = "BackgroundColor",
-        BorderColor3 = "OutlineColor",
-        BorderSizePixel = 1,
-        Position = UDim2.fromOffset(0, 3),
-        Size = UDim2.new(1, 0, 0, 2),
-        Parent = TimerHolder,
-    })
-    TimerFill = New("Frame", {
-        BackgroundColor3 = "AccentColor",
-        Size = UDim2.fromScale(1, 1),
-        Parent = TimerBar,
-    })
-
-    if typeof(Data.Time) == "Instance" then
-        TimerFill.Size = UDim2.fromScale(0, 1)
-    end
     if Data.SoundId then
         local SoundId = Data.SoundId
         if typeof(SoundId) == "number" then
@@ -11724,23 +11776,37 @@ function Library:Notify(...)
 
     Data.Holder = Holder
 
-    table.insert(NotifyOrder, FakeBackground)
-    Library.Notifications[FakeBackground] = Data
+    Data.SizeConn = Holder:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        if Data.Destroyed or not FakeBackground.Parent then
+            return
+        end
 
-    Data:Resize()
-
-    FakeBackground.Visible = true
-    TweenService:Create(Holder, Library.NotifyTweenInfo, {
-        Position = UDim2.fromOffset(0, 0),
-    }):Play()
-
-    task.defer(function()
-        if not Data.Destroyed then
-            Library:UpdateNotificationPositions(true)
+        local ActualHeight = Holder.AbsoluteSize.Y / math.max(Library.DPIScale, 0.01)
+        if ActualHeight > 0 and math.abs(ActualHeight - (Data.Height or 0)) >= 1 then
+            Data.Height = ActualHeight
+            FakeBackground.Size = UDim2.fromOffset(Data.Width, ActualHeight)
+            UpdateSidePositions(Data.Side)
         end
     end)
 
+    table.insert(Order, FakeBackground)
+    Library.Notifications[FakeBackground] = Data
+
+    Data:Resize(true)
+    UpdateSidePositions(Data.Side)
+
+    FakeBackground.Visible = true
+    local InTween = TweenService:Create(Holder, Library.NotifyTweenInfo, {
+        Position = UDim2.fromOffset(0, 0),
+    })
+    Data.SlideTween = InTween
+    InTween:Play()
+
     task.delay(Library.NotifyTweenInfo.Time, function()
+        if Data.Destroyed then
+            return
+        end
+
         if Data.Persist then
             return
         elseif typeof(Data.Time) == "Instance" then
@@ -11748,11 +11814,15 @@ function Library:Notify(...)
                 task.wait()
             until DeletedInstance or Data.Destroyed
         else
-            TweenService
-                :Create(TimerFill, TweenInfo.new(Data.Time, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut), {
+            local TimerTween = TweenService:Create(
+                TimerFill,
+                TweenInfo.new(Data.Time, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut),
+                {
                     Size = UDim2.fromScale(0, 1),
-                })
-                :Play()
+                }
+            )
+            Data.TimerTween = TimerTween
+            TimerTween:Play()
             task.wait(Data.Time)
         end
 
