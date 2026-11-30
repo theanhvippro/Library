@@ -2048,13 +2048,54 @@ local function RestoreMouseIcon()
 end
 
 --// Notification \\--
-local NotificationArea
-local NotifyOrder = {}
-do
-    NotificationArea = New("Frame", {
-        AnchorPoint = Vector2.new(1, 0),
+local NotifyConfigs = {
+    TopLeft = {
+        AreaAnchor = Vector2.new(0, 0),
+        AreaPosition = UDim2.new(0, 6, 0, 6),
+        ItemAnchor = Vector2.new(0, 0),
+        XScale = 0,
+        YScale = 0,
+        YSign = 1,
+        HiddenOffset = UDim2.new(-1, -8, 0, 0),
+    },
+    TopRight = {
+        AreaAnchor = Vector2.new(1, 0),
+        AreaPosition = UDim2.new(1, -6, 0, 6),
+        ItemAnchor = Vector2.new(1, 0),
+        XScale = 1,
+        YScale = 0,
+        YSign = 1,
+        HiddenOffset = UDim2.new(1, 8, 0, 0),
+    },
+    BottomLeft = {
+        AreaAnchor = Vector2.new(0, 1),
+        AreaPosition = UDim2.new(0, 6, 1, -6),
+        ItemAnchor = Vector2.new(0, 1),
+        XScale = 0,
+        YScale = 1,
+        YSign = -1,
+        HiddenOffset = UDim2.new(-1, -8, 0, 0),
+    },
+    BottomRight = {
+        AreaAnchor = Vector2.new(1, 1),
+        AreaPosition = UDim2.new(1, -6, 1, -6),
+        ItemAnchor = Vector2.new(1, 1),
+        XScale = 1,
+        YScale = 1,
+        YSign = -1,
+        HiddenOffset = UDim2.new(1, 8, 0, 0),
+    },
+}
+
+local NotificationAreas = {}
+local NotifyOrders = {}
+
+for SideKey, Config in pairs(NotifyConfigs) do
+    local Area = New("Frame", {
+        Name = "Notifications_" .. SideKey,
+        AnchorPoint = Config.AreaAnchor,
         BackgroundTransparency = 1,
-        Position = UDim2.new(1, -6, 0, 6),
+        Position = Config.AreaPosition,
         Size = UDim2.new(0, 300, 1, -6),
         ZIndex = 200,
         Parent = ScreenGui,
@@ -2062,10 +2103,14 @@ do
     table.insert(
         Library.Scales,
         New("UIScale", {
-            Parent = NotificationArea,
+            Parent = Area,
         })
     )
+    NotificationAreas[SideKey] = Area
+    NotifyOrders[SideKey] = {}
 end
+
+local NotificationArea = NotificationAreas.TopRight
 
 --// Icons \\--
 local CheckIcon, ArrowIcon, ResizeIcon, KeyIcon, MoveIcon, PopOutIcon, CloseIcon, SettingsIcon
@@ -4388,6 +4433,7 @@ do
         end
 
         local Picking = false
+        local HoldChangedConn = nil
         local IsForButton = ParentObj.Type == "Button" or ParentObj.Type == "SubButton"
 
         -- Special Keys
@@ -5529,15 +5575,28 @@ do
                 elseif KeyPicker.Mode == "Press" then
                     KeyPicker:DoClick()
                 elseif KeyPicker.Mode == "Hold" then
-                    InputChanged = Input.Changed:Connect(function()
+                    if HoldChangedConn and HoldChangedConn.Connected then
+                        HoldChangedConn:Disconnect()
+                        HoldChangedConn = nil
+                    end
+
+                    HoldChangedConn = Input.Changed:Connect(function()
+                        if KeyPicker.Destroyed or Library.Unloaded then
+                            if HoldChangedConn and HoldChangedConn.Connected then
+                                HoldChangedConn:Disconnect()
+                                HoldChangedConn = nil
+                            end
+                            return
+                        end
+
                         if KeyPicker:GetState() then
                             return
                         end
 
                         KeyPicker:Update()
-                        if InputChanged and InputChanged.Connected then
-                            InputChanged:Disconnect()
-                            InputChanged = nil
+                        if HoldChangedConn and HoldChangedConn.Connected then
+                            HoldChangedConn:Disconnect()
+                            HoldChangedConn = nil
                         end
                     end)
                 end
@@ -5560,12 +5619,12 @@ do
         function KeyPicker:Destroy()
             KeyPicker.Destroyed = true
 
-            if SlideForwardConn then
-                SlideForwardConn:Disconnect()
-                SlideForwardConn = nil
+            if HoldChangedConn and HoldChangedConn.Connected then
+                HoldChangedConn:Disconnect()
+                HoldChangedConn = nil
             end
 
-            if SlideBackConn then
+            if SlideForwardConn then
                 SlideBackConn:Disconnect()
                 SlideBackConn = nil
             end
