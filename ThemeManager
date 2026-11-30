@@ -1157,3 +1157,15 @@ function ThemeManager:CreateGroupBox(Tab: any, IconName: string)
         IconName = IconName or "paintbrush",
     })
 end
+
+function ThemeManager:ApplyToTab(Tab: any, IconName: string)
+    local Groupbox = ThemeManager:CreateGroupBox(Tab, IconName)
+    return ThemeManager:CreateThemeManager(Groupbox)
+end
+
+function ThemeManager:ApplyToGroupbox(Groupbox: any)
+    return ThemeManager:CreateThemeManager(Groupbox)
+end
+
+getgenv().ObsidianThemeManager = ThemeManager
+return ThemeManager
