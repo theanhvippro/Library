@@ -966,7 +966,7 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
                         return
                     end
 
-                    SaveManager.Library:Notify(string.format("Successfully overwrote config %q", ConfigName))
+                    SaveManager.Library:Notify(string.format("Successfully overwrite config %q", ConfigName))
                 end
             )
         end
